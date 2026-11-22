@@ -355,27 +355,38 @@ CRITERIA_PROMPT = """아래 공고서 청크에서 제안서 평가항목과 배
 {chunks}"""
 
 
-def _invoke(schema, prompt: str):
+def _invoke(schema, prompt: str, label: str | None = None):
+    """label: 로그에 붙일 호출 구분 (ToT 순위안 관점·비평 회차 등)."""
     llm = get_llm()
     if llm is None:
         return None
     structured = llm.with_structured_output(schema).with_config(run_name=f"llm:{schema.__name__}")  # LangSmith 표시 이름
     task = LLM_TASKS.get(schema.__name__, schema.__name__)
-    with activity.step("LLM", _llm_start(task)) as done:
+    with activity.step("LLM", _llm_start(task, schema.__name__, label)) as done:
         for attempt in range(MAX_RETRY + 1):
             try:
                 result = structured.invoke(prompt)
-                done["message"] = f"응답 완료 · {task}"
+                done["message"] = "응답 완료" + (f" · {s}" if (s := _result_summary(result)) else "")
                 return result
             except Exception as e:  # 파싱·검증 실패 → 재시도
                 log.warning("LLM 호출 실패 (%d/%d): %s", attempt + 1, MAX_RETRY + 1, e)
                 activity.note("LLM", f"호출 실패 ({attempt + 1}/{MAX_RETRY + 1}) · {task}", "warn")
-        done |= {"message": f"최종 실패 · {task} → 대체 처리", "level": "error"}
+        done |= {"message": "최종 실패 → 대체 처리", "level": "error"}
     return None
 
 
-def _llm_start(task: str) -> str:
-    return f"호출 중 · {task} ({os.getenv('AZURE_OPENAI_CHAT_DEPLOYMENT', 'LLM')})"
+def _llm_start(task: str, schema: str | None = None, label: str | None = None) -> str:
+    model = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT", "LLM")
+    return f"{task}{f' [{label}]' if label else ''} ({model}{f', structured: {schema}' if schema else ''})"
+
+
+def _result_summary(result) -> str:
+    """LLM 응답 한 줄 요약 (로그용). 순위 응답만 내용을 센다."""
+    if isinstance(result, RankResult):
+        recs = result.recommendations
+        return (f"공고 {len(recs)}건 순위 · 근거 {sum(len(r.reasons) for r in recs)}개 · "
+                f"자격 의심 {sum(bool(r.qualification_flags) for r in recs)}건")
+    return ""
 
 
 def _chunks_text(chunks: list[dict]) -> str:
@@ -395,7 +406,8 @@ TOT_PERSPECTIVES = [
 
 
 def rag_rank(company: dict, candidates: list[dict], chunks_by_tender: dict[str, list[dict]],
-             tenders: dict[str, dict], critique: str | None = None, perspective: str = "") -> list[dict] | None:
+             tenders: dict[str, dict], critique: str | None = None, perspective: str = "",
+             label: str | None = None) -> list[dict] | None:
     """critique: 검증(5단계) 불통과 시 비평 프롬프트 (critique_prompt). 순위 프롬프트 뒤에 붙여 다시 순위를 매긴다.
     perspective: ToT 순위안의 관점 문구 (TOT_PERSPECTIVES)."""
     fields = ("bidNtceNm", "pubPrcrmntLrgClsfcNm", "pubPrcrmntClsfcNo", "pubPrcrmntClsfcNm", "asignBdgtAmt",
@@ -407,7 +419,8 @@ def rag_rank(company: dict, candidates: list[dict], chunks_by_tender: dict[str, 
                                   "fields": {f: t.get(f, "") for f in fields}}, ensure_ascii=False)
                       + "\n청크:\n" + (_chunks_text(chunks_by_tender.get(c["bidNtceNo"], [])) or "(PDF 근거 없음)"))
     result = _invoke(RankResult, RANK_PROMPT.format(quote_rule=QUOTE_RULE, company=json.dumps(company, ensure_ascii=False),
-                                                    candidates="\n\n".join(blocks)) + perspective + (critique or ""))
+                                                    candidates="\n\n".join(blocks)) + perspective + (critique or ""),
+                     label=label)
     if result is None:
         return None
     ids = {c["bidNtceNo"] for c in candidates}
@@ -493,10 +506,11 @@ VERIFY_FIELDS = ("cntrctCnclsMthdNm", "budget", "rgnLmtBidLocplcJdgmBssNm", "bid
 
 def verify_ranking(*args, **kwargs) -> tuple[dict | None, str | None]:
     task = LLM_TASKS["VerifyResult"]
-    with activity.step("LLM", _llm_start(task)) as done:
+    with activity.step("LLM", _llm_start(task, "VerifyResult", "검증 서브에이전트")) as done:
         out = _verify_ranking(*args, **kwargs)
-        done |= ({"message": f"응답 완료 · {task}"} if out[0] is not None
-                 else {"message": f"실패 · {task} ({out[1]})", "level": "error"})
+        items = (out[0] or {}).get("items", [])
+        done |= ({"message": f"응답 완료 · 공고 {len(items)}건 재평가 · issue {sum(len(i.get('issues', [])) for i in items)}개"}
+                 if out[0] is not None else {"message": f"실패 ({out[1]})", "level": "error"})
     return out
 
 

@@ -144,7 +144,7 @@ def _step_event(node: str, update) -> dict | None:
 
 @contextmanager
 def _logged(company: dict, stage: str, start: str):
-    """기능 하나의 시작·결과를 로그 팝업에 남기고, 그 안의 LLM·RAG·벡터DB 호출도 이 업체 로그로 묶는다."""
+    """기능 하나의 시작·결과를 서버 터미널 로그에 남기고, 그 안의 LLM·RAG·벡터DB 호출도 이 업체 로그로 묶는다."""
     activity.bind(company["업체ID"])
     with activity.step(stage, start) as done:
         yield done
@@ -202,12 +202,6 @@ def _code_names() -> dict[str, str]:
             if t.get("pubPrcrmntClsfcNo") and t.get("pubPrcrmntClsfcNm")}
 
 
-@app.get("/api/logs")
-def logs(token: str, after: int = 0):
-    """로그 팝업: after 다음의 주요 기능 로그."""
-    return {"logs": activity.since(_company(token)["업체ID"], after)}
-
-
 @app.post("/api/logout")
 def logout(token: str):
     SESSIONS.pop(token, None)
@@ -253,7 +247,8 @@ def _check_master(body: MasterPromptIn) -> dict:
 def _resume_master(body: MasterIn, company: dict) -> Iterator[tuple[str, dict]]:
     """확인한 핵심 사업으로 재개 → 추천 Worker·RAG·검증 → HITL ①에서 멈춤. 노드가 끝날 때마다 (노드, 갱신값)을 낸다."""
     PROGRESS[body.thread_id] = {"company": company["업체ID"], "done": [], "info": {}}
-    activity.add(company["업체ID"], "추천 실행", "추천 시작")
+    activity.add(company["업체ID"], "추천 실행", activity.plan(config.TOP_K, config.TOT_BRANCHES if config.llm_enabled() else 1,
+                                                          config.VERIFY_TOP_N, config.VERIFY_MAX_RETRY), kind="PLAN")
     t0 = last = time.perf_counter()
     # invoke 대신 stream: 서브그래프(필터→검색→리랭크) 노드까지 끝날 때마다 진행 상황을 남긴다
     stream = graph.stream(Command(resume={"key": body.key, "prompt": body.prompt}), _cfg(body.thread_id, company),
@@ -264,11 +259,15 @@ def _resume_master(body: MasterIn, company: dict) -> Iterator[tuple[str, dict]]:
                 _track(body.thread_id, node, update)
                 if entry := activity.node_log(node, update):
                     now = time.perf_counter()
-                    stage, message, level = entry
-                    activity.add(company["업체ID"], stage, f"{message} ({now - last:.1f}초)", level)
+                    stage, message, level, kind = entry
+                    activity.add(company["업체ID"], stage, f"{message} ({now - last:.1f}초)", level, kind)
                     last = now
                 yield node, update
-    activity.add(company["업체ID"], "추천 실행", f"추천 완료 ({time.perf_counter() - t0:.1f}초)")
+    recs = graph.get_state(_cfg(body.thread_id)).values.get("recommendations") or []
+    top = "".join(f"\n{r['rank']}. {r['bidNtceNm'][:40]}" + (" (자격 의심)" if (r.get("verify") or {}).get("issues") else "")
+                  for r in recs[:3])
+    activity.add(company["업체ID"], "추천 실행", f"추천 {len(recs)}건 확정 ({time.perf_counter() - t0:.1f}초) · 상위 3건:{top}",
+                 kind="RESULT")
 
 
 @app.post("/api/interview")

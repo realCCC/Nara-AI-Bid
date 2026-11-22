@@ -48,7 +48,6 @@ def load(tender_no: str, keys: list[str]) -> dict:
     rows = _conn().execute(
         "SELECT text_hash, embedding FROM tender_chunks WHERE bid_ntce_no = %s AND model = %s AND text_hash = ANY(%s)",
         (tender_no, config.EMBEDDING_MODEL, list(keys))).fetchall()
-    activity.note("벡터DB", f"조회 · {tender_no} 저장된 벡터 {len(rows)}/{len(keys)}개")
     return {k: v.to_numpy() for k, v in rows}  # pgvector.Vector → numpy
 
 

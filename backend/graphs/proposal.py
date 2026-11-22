@@ -14,6 +14,7 @@ from backend.agents.selection import select_tender
 from backend.agents.state import ProposalState
 from backend.agents.verify import verify_recommendations
 from backend.graphs.recommend import build_recommend_worker
+from backend.tools import activity
 
 MAX_ROUTES = 16  # 기본 경로 11회 + (4단계 재순위 + 5단계 재검증) 최대 2회
 
@@ -35,34 +36,41 @@ def supervisor(state: ProposalState):
     return {"routes": state.get("routes", 0) + 1}
 
 
+def _go(target: str, reason: str) -> str:
+    activity.note("Supervisor", f"→ {'END' if target == END else target} ({reason})", kind="ROUTE")
+    return target
+
+
 def route(state: ProposalState) -> str:  # 규칙 기반: 비어 있는 단계로
     if state.get("routes", 0) > MAX_ROUTES:
-        return END
+        return _go(END, f"경로 한도 {MAX_ROUTES}회 도달")
     if "interview_questions" not in state:
-        return "prepare_interview"
+        return _go("prepare_interview", "인터뷰 문항 없음")
     if "prefs" not in state:
-        return "interview"
+        return _go("interview", "담당자 답변 대기 · HITL")
     if "master_draft" not in state:
-        return "prepare_master"
+        return _go("prepare_master", "핵심 사업 후보 없음")
     if "master" not in state["prefs"]:
-        return "review_master"
+        return _go("review_master", "핵심 사업 확인 대기 · HITL")
     if "top10" not in state:
-        return "recommend_worker"
+        return _go("recommend_worker", "후보 공고 없음 → 필터·검색·리랭크 서브그래프")
     if "recommendations" not in state:
-        return "rag_recommend"
+        return _go("rag_recommend", "공고서 근거 순위 없음")
     if not state["recommendations"]:
-        return END
+        return _go(END, "추천할 공고 없음")
     if not state.get("verification"):  # 4단계 재순위가 비워 두면 다시 검증
-        return "verify_recommendations"
+        return _go("verify_recommendations", "순위 미검증")
     if not state.get("selected_tender_id"):
-        if (state.get("verify_loop") or {}).get("pending"):
-            return "rag_recommend"  # 자체 점검 불통과 → 비평 프롬프트로 4단계 재순위
-        return "select_tender"
+        if (pending := (state.get("verify_loop") or {}).get("pending")):
+            return _go("rag_recommend", f"자체 점검 불통과 → 비평 프롬프트로 재순위 ({pending['attempt']}회차)")
+        judged = {"passed": "자체 점검 통과", "failed": "재시도 한도 도달", "skipped": "자체 점검 생략"}.get(
+            ((state["verification"].get("judge")) or {}).get("status"), "검증 완료")
+        return _go("select_tender", f"{judged} → 담당자 공고 선택 대기 · HITL")
     if "criteria" not in state:
-        return "extract_criteria"
+        return _go("extract_criteria", "평가 기준 없음")
     if not state.get("proposal_html"):
-        return "build_proposal_template"
-    return END
+        return _go("build_proposal_template", "제안서 초안 없음")
+    return _go(END, "모든 단계 완료")
 
 
 def build_graph(checkpointer=None):

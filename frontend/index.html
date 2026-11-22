@@ -49,27 +49,6 @@
   .ghost { border: 1px solid var(--line-strong); background: var(--card); border-radius: 8px; padding: 8px 14px; cursor: pointer; font: inherit; font-size: 13px; color: var(--text); }
   .ghost:hover { background: var(--soft); }
 
-  /* 로그 팝업: 화면을 막지 않아 작업하면서 볼 수 있다 */
-  #logPanel { position: fixed; inset: 68px 16px auto auto; z-index: 30; width: min(480px, calc(100vw - 32px)); height: min(560px, calc(100vh - 84px));
-    margin: 0; padding: 0; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--card); color: var(--text);
-    box-shadow: 0 12px 32px rgb(0 0 0 / 0.18); overflow: hidden; }
-  #logPanel[open] { display: flex; flex-direction: column; }
-  .log-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
-  .log-head h2 { margin: 0; font-size: 15px; }
-  .log-head .log-state { margin-right: auto; font-size: 12px; color: var(--faint); }
-  .log-head .ghost { padding: 6px 10px; font-size: 13px; }
-  #logList { flex: 1; min-height: 0; margin: 0; padding: 4px 14px; list-style: none; overflow-y: auto; font-size: 13px; }
-  #logList li { display: grid; grid-template-columns: 62px 1fr; gap: 0 8px; padding: 8px 0; border-bottom: 1px solid var(--line); }
-  #logList li:last-child { border-bottom: 0; }
-  #logList .lt { font-family: var(--mono); font-size: 12px; color: var(--faint); }
-  #logList .lb { min-width: 0; overflow-wrap: anywhere; }
-  #logList .ls { font-weight: 600; margin-right: 6px; }
-  #logList .ls.tech { display: inline-block; padding: 0 6px; border-radius: 6px; background: var(--ai-soft); color: var(--ai-text); font-size: 12px; }
-  #logList .lv { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 6px; font-size: 12px; font-weight: 600; }
-  #logList .warn .lv { background: var(--warn-soft); color: var(--warn-text); }
-  #logList .error .lv { background: var(--danger-soft); color: var(--danger); }
-  #logList .log-empty { display: block; padding: 24px 0; border: 0; color: var(--faint); text-align: center; }
-
   /* 탭 (헤더 안) */
   .tabs { display: flex; flex-wrap: wrap; gap: 4px; }
   .tabs button { border: none; background: transparent; padding: 10px 14px; border-radius: 8px; cursor: pointer; color: var(--sub); font: inherit; font-size: 14px; }
@@ -437,21 +416,11 @@
     </nav>
     <div class="header-right">
       <span id="headerCompany"></span>
-      <button class="ghost hidden" id="logBtn" aria-expanded="false" aria-controls="logPanel">로그 확인</button>
       <button class="ghost hidden" id="logoutBtn">로그아웃</button>
     </div>
   </div>
 </header>
 
-<dialog id="logPanel" aria-labelledby="logTitle">
-  <div class="log-head">
-    <h2 id="logTitle">실행 로그</h2>
-    <span class="log-state" id="logState"></span>
-    <button class="ghost" id="logClearBtn">지우기</button>
-    <button class="ghost" id="logCloseBtn">닫기</button>
-  </div>
-  <ol id="logList" aria-live="polite"></ol>
-</dialog>
 
 <!-- 1. 로그인 -->
 <section id="loginView">
@@ -746,7 +715,6 @@ async function doLogin() {
   $("loginView").classList.add("hidden");
   $("workspace").classList.remove("hidden");
   $("logoutBtn").classList.remove("hidden");
-  $("logBtn").classList.remove("hidden");
   $("tabs").classList.remove("hidden");
   $("headerCompany").innerHTML = `${esc(session.profile.회사명)} · <span class="mono">${esc(session.profile.업체ID)}</span>`;
   enableTab("select");
@@ -775,50 +743,8 @@ function resetRecommend() {
   Object.entries(STAGE_LABELS).forEach(([id, t]) => { $(id).textContent = t; });
 }
 const STAGE_LABELS = { st1Label: "조건 반영", st2Label: "건 통과", st3Label: "건 선별", st5Label: "건", st6Label: "건 재평가" };
-/* ---------- 로그 팝업 ---------- */
-const LOG_LEVEL = { warn: "대체", error: "오류" };
-const LOG_TECH = new Set(["LLM", "RAG", "벡터DB", "임베딩", "리랭크"]);  // 호출 로그는 배지로 구분
-let logLast = 0, logTimer = null, logShown = 0;
-const logEmpty = () => { $("logList").innerHTML = '<li class="log-empty">아직 로그가 없습니다. 기능을 실행하면 여기에 표시됩니다.</li>'; };
-async function pollLogs() {
-  try {
-    const { logs } = await api(withToken(`/api/logs?after=${logLast}`));
-    $("logState").textContent = "2초마다 갱신";
-    if (!logs.length) return;
-    const list = $("logList"), atEnd = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
-    if (!logShown) list.innerHTML = "";
-    list.insertAdjacentHTML("beforeend", logs.map(e => `<li class="${esc(e.level)}"><span class="lt">${esc(e.time)}</span><span class="lb">
-      ${LOG_LEVEL[e.level] ? `<span class="lv">${LOG_LEVEL[e.level]}</span>` : ""}<span class="ls${LOG_TECH.has(e.stage) ? " tech" : ""}">${esc(e.stage)}</span>${esc(e.message)}</span></li>`).join(""));
-    logLast = logs[logs.length - 1].id;
-    logShown += logs.length;
-    if (atEnd) list.scrollTop = list.scrollHeight;
-  } catch (e) {
-    $("logState").textContent = "로그를 불러오지 못했습니다";
-  }
-}
-function closeLogs() {
-  clearInterval(logTimer);
-  logTimer = null;
-  if ($("logPanel").open) $("logPanel").close();
-  $("logBtn").setAttribute("aria-expanded", "false");
-}
-function openLogs() {
-  $("logPanel").show();
-  $("logBtn").setAttribute("aria-expanded", "true");
-  if (!logShown) logEmpty();
-  pollLogs();
-  logTimer = setInterval(pollLogs, 2000);
-}
-$("logBtn").onclick = () => { $("logPanel").open ? closeLogs() : openLogs(); };
-$("logCloseBtn").onclick = closeLogs;
-$("logClearBtn").onclick = () => { logShown = 0; logEmpty(); };
-document.addEventListener("keydown", e => { if (e.key === "Escape" && $("logPanel").open) closeLogs(); });
-
 $("logoutBtn").onclick = () => {
   api(withToken("/api/logout"), { method: "POST" }).catch(() => {});
-  closeLogs();
-  logLast = logShown = 0;
-  $("logBtn").classList.add("hidden");
   session = { token: null, profile: null };
   resetRecommend();
   $("workspace").classList.add("hidden");

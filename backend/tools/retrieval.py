@@ -58,14 +58,14 @@ def _vectors(texts: list[str]):
 
 def encode(texts: list[str]):
     """정규화 벡터 (행렬). bge: 로컬 BGE-M3, azure: Azure OpenAI 임베딩 API (EMBED_DIM 차원).
-    검색 문장 하나를 바꾸는 호출은 짧고 잦아서 로그 팝업에 남기지 않는다."""
+    검색 문장 하나를 바꾸는 호출은 짧고 잦아서 추론 로그에 남기지 않는다."""
     if not texts:
         raise ValueError("빈 입력")
     if len(texts) == 1:
         return _vectors(texts)
-    with activity.step("임베딩", f"벡터 생성 중 · 텍스트 {len(texts)}개 ({config.EMBEDDING_PROVIDER})") as done:
+    with activity.step("임베딩", f"벡터 생성 · 텍스트 {len(texts)}개 ({config.EMBEDDING_PROVIDER})") as done:
         vecs = _vectors(texts)
-        done["message"] = f"벡터 {len(texts)}개 생성 완료"
+        done["message"] = "완료"
     return vecs
 
 
@@ -75,7 +75,7 @@ def search_text(chunk: dict) -> str:
 
 
 @traced("retrieve", "retriever", big=("chunks",), outputs=chunk_view)
-def retrieve(chunks: list[dict], query: str, k: int = 3, tender_no: str | None = None) -> list[dict]:
+def retrieve(chunks: list[dict], query: str, k: int = 3, tender_no: str | None = None, quiet: bool = False) -> list[dict]:
     """질의 하나로 상위 k 청크 (검증 자격 청크·체크리스트·평가항목).
     tender_no를 주면 RAG 단계가 pgvector에 저장한 청크 벡터를 다시 쓴다 — 같은 청크를 또 임베딩하지 않음."""
     if not chunks:
@@ -95,7 +95,8 @@ def retrieve(chunks: list[dict], query: str, k: int = 3, tender_no: str | None =
         scores = [len(q & tokenize(search_text(c))) for c in chunks]
     order = sorted(range(len(chunks)), key=lambda i: -scores[i])
     hits = [chunks[i] for i in order[:k] if scores[i] > 0]
-    activity.note("RAG", f"공고서 청크 {len(hits)}개 검색 ({how})")
+    if not quiet:  # 공고마다 반복 호출하는 곳(검증 자격 청크)은 호출한 쪽이 한 줄로 요약한다
+        activity.note("RAG", f"공고서 청크 {len(hits)}개 검색 ({how})")
     return hits
 
 

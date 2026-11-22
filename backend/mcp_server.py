@@ -8,11 +8,14 @@
 
 실행: uv sync --extra mcp  →  uv run --extra mcp python -m backend.mcp_server   (stdio)
 """
+import functools
 import hashlib
+import inspect
 import logging
 import re
 import sys
 import tempfile
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -21,6 +24,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from backend import config
+from backend.tools import activity
 from backend.tools.checklist import QUERY as REQUIREMENT_QUERY
 from backend.tools.evidence import check_reason
 from backend.tools.loaders import load_region_limits, tenders_by_no
@@ -29,6 +33,44 @@ from backend.tools.retrieval import retrieve
 from backend.tools.rules import RULES, hard_filter, tender_info
 
 logging.basicConfig(stream=sys.stderr, level=logging.WARNING)  # stdio 전송: stdout은 MCP 메시지 전용
+
+# 도구 호출 로그: stdout은 MCP 메시지 전용이라 stderr(클라이언트 로그)와 파일에 남긴다.
+# 시연: 다른 터미널에서  Get-Content outputs\mcp.log -Wait -Encoding utf8
+MCP_LOG = config.ROOT / "outputs" / "mcp.log"
+
+
+def _log(tool: str, call: str, result: str, t0: float, kind: str = "TOOL", level: str = "info") -> None:
+    msg = f"Tool Call: {tool}({call}) → {result} ({time.perf_counter() - t0:.1f}초)"
+    print(activity.format_line("MCP", "MCP", msg, level, kind, color=False), file=sys.stderr, flush=True)
+    try:
+        MCP_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with MCP_LOG.open("a", encoding="utf-8") as f:
+            f.write(activity.format_line("MCP", "MCP", msg, level, kind) + "\n")
+    except OSError:
+        pass
+
+
+def logged(tool: str, call, result, kind: str = "TOOL"):
+    """도구 함수를 감싸 호출 인자 요약·결과 요약·소요 시간을 남긴다 (실패도). 시그니처·docstring은 그대로 둔다."""
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            t0, bound = time.perf_counter(), inspect.signature(fn).bind(*args, **kwargs)
+            bound.apply_defaults()
+            try:
+                out = fn(*args, **kwargs)
+            except Exception as e:
+                _log(tool, call(**bound.arguments), f"실패: {e}", t0, kind, "error")
+                raise
+            _log(tool, call(**bound.arguments), result(out), t0, kind)
+            return out
+        return wrapper
+    return deco
+
+
+def _short(s, n: int = 30) -> str:
+    s = " ".join(str(s or "").split())
+    return s if len(s) <= n else s[:n] + "…"
 
 mcp = MCPServer("nara-bid-agent", instructions=(
     "입찰 준비 도구. check_eligibility는 업체 프로필을 넘겨 나라장터 공고(2026-05 스냅샷)의 참가 자격 규칙을 판정하고, "
@@ -89,6 +131,10 @@ def _chunks(pdf: str) -> tuple[str, tuple[dict, ...]]:
 
 
 @mcp.tool()
+@logged("check_eligibility",
+        lambda company, tender_no: f"tender_no={tender_no}, 소재지={company.get('소재지')}, 업종={_short(company.get('업종'), 24)}",
+        lambda r: "자격 규칙 통과" if r["passed"]
+        else "불통과: " + ", ".join(f"{f['rule']} {f['reason']}" for f in r["failed_rules"]))
 def check_eligibility(company: dict, tender_no: str) -> dict:
     """업체 프로필로 나라장터 공고의 참가 자격 규칙(PDF 보유·업종·중소기업 제한·지역 제한·예산)을 판정한다.
 
@@ -104,6 +150,9 @@ def check_eligibility(company: dict, tender_no: str) -> dict:
 
 
 @mcp.tool()
+@logged("extract_requirements", lambda pdf: f"pdf={Path(pdf).name if '://' not in pdf else _short(pdf, 40)}",
+        lambda r: (f"요건 {len(r['items'])}개 추출 (LLM) · 인용 원문 대조로 {r.get('dropped_unverified', 0)}개 기각"
+                   if r["source"] == "llm" else f"요건 조항 원문 {len(r['clauses'])}개 (LLM 미사용)"), kind="GUARD")
 def extract_requirements(pdf: str) -> dict:
     """공고서 PDF에서 입찰 참가 전 확인할 요건(참가자격·실적요건·제출서류·일정·기타)을 뽑는다.
 
@@ -132,6 +181,10 @@ def extract_requirements(pdf: str) -> dict:
 
 
 @mcp.tool()
+@logged("verify_quote", lambda quote, pdf, page: f"quote=\"{_short(quote)}\", pdf={Path(pdf).name}"
+        + (f", page={page}" if page is not None else ""),
+        lambda r: f"원문 일치 ✔ p.{','.join(map(str, r['pages']))}" if r["found"] else "원문에 없음 ✘ (환각 의심)",
+        kind="GUARD")
 def verify_quote(quote: str, pdf: str, page: int | None = None) -> dict:
     """인용문이 공고서 PDF 원문에 실제로 있는지 대조한다. 공백 차이는 무시하고, 줄임표(... …)로 줄인 인용은
     조각마다 같은 조항에 있어야 통과한다.

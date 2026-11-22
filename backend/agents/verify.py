@@ -7,12 +7,13 @@
 """
 import json
 import re
+import unicodedata
 
 from langchain_core.runnables import RunnableConfig
 
 from backend import config as settings
 from backend.agents.state import ProposalState, save, tenders
-from backend.tools import llm
+from backend.tools import activity, llm
 from backend.tools.checklist import QUERY as QUALIFICATION_QUERY
 from backend.tools.evidence import check_reason
 from backend.tools.interview import with_note
@@ -51,9 +52,11 @@ def qualification_chunks(head: list[dict], by_no: dict[str, dict]) -> dict[str, 
         picked += [ch for ch in chunks if _QUAL_TEXT.search(ch["text"]) and ch not in picked]
         picked = picked[:QUALIFICATION_K]
         if len(picked) < QUALIFICATION_K:
-            picked += [ch for ch in retrieve(chunks, QUALIFICATION_QUERY, k=QUALIFICATION_K, tender_no=no)
+            picked += [ch for ch in retrieve(chunks, QUALIFICATION_QUERY, k=QUALIFICATION_K, tender_no=no, quiet=True)
                        if ch not in picked][:QUALIFICATION_K - len(picked)]
         out[no] = picked
+    activity.note("RAG", f"참가자격 청크 검색 · 공고 {len(out)}건 × 최대 {QUALIFICATION_K}개 = {sum(map(len, out.values()))}개"
+                         " (자격 섹션 + 핵심 조건 문장 + 벡터 검색)")
     return out
 
 
@@ -169,6 +172,46 @@ def _order_text(recs: list[dict]) -> str:
                      + (" (자격 문제 표시)" if r.get("verify", {}).get("issues") else "") for r in recs)
 
 
+def _log_simulation(tot: list[dict]) -> None:
+    """ToT 순위안마다 검증 결과를 적용해 본 결과 → 비교표."""
+    width = lambda s: sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in s)  # noqa: E731 한글은 2칸
+    w = max(width(t["perspective"]) for t in tot)
+    rows = [f"{'✔' if t['chosen'] else ' '} {t['perspective'] + ' ' * (w - width(t['perspective']))}  "
+            f"불통과 {t['fails']}건 · 상위 3건 적합도 합 {t['top_fit']}  ({' / '.join(n[:14] for n in t['top3'])})"
+            for t in tot]
+    pick = next(t for t in tot if t["chosen"])
+    activity.note(activity.at(5, "순위안 선택"),
+                  f"Simulating {len(tot)} plans against verification result\n" + "\n".join(rows)
+                  + f"\n→ '{pick['perspective']}' 선택 (불통과 최소 → 적합도 합 최대 순)", kind="SIMULATE")
+
+
+def _log_reflection(status: str, attempt: int, fails: list[dict], pending: dict | None, restored: int | None) -> None:
+    """자체 점검(4단계 순위 ↔ 5단계 검증) 판정과 다음 행동. 불통과로 되돌아가면 재계획(REPLAN) 줄도 남긴다."""
+    stage = activity.at(activity.SELF_CHECK, "자체 점검")
+    if status == "skipped":
+        activity.note(stage, "비교할 LLM 순위 없음 → 생략", "warn", kind="REFLECT")
+        return
+    if status == "passed":
+        msg = f"Self-check {attempt}회차: 4단계 순위 ↔ 5단계 검증 일치 → 통과 ✔"
+        activity.note(stage, msg + (" (자기 수정 성공)" if attempt else ""), kind="REFLECT")
+        return
+    lines = [f"[{f['kind']}] {f['text']}" for f in fails[:4]] + ([f"… 외 {len(fails) - 4}건"] if len(fails) > 4 else [])
+    if pending:
+        nxt = (f"→ Self-correction: 비평 프롬프트 생성 ({len(pending.get('prompt') or '')}자 = 불통과 {len(fails)}건 + 직전 순위 "
+               "+ 유형별 재순위 규칙) → 4단계 순위 프롬프트 뒤에 붙여 다시 판단")
+    elif restored is not None:
+        nxt = f"→ 재시도 한도 도달: 불통과가 가장 적었던 {restored}회차 결과로 복원"
+    else:
+        nxt = "→ 재시도 한도 도달: 현재 결과로 진행"
+    activity.note(stage, f"Self-check {attempt}회차 불통과 {len(fails)}건\n" + "\n".join(lines) + f"\n{nxt}",
+                  "warn", kind="REFLECT")
+    if pending:
+        activity.note("Supervisor", f"Re-planning: 4~6단계 재실행 ({pending['attempt']}/{settings.VERIFY_MAX_RETRY}회)\n"
+                                    "4. RAG 순위 — 비평 프롬프트 반영, 근거 청크 재사용\n"
+                                    "5. 검증 서브에이전트 — 새 순위 재확인\n"
+                                    "6. 자체 점검 — 통과 시 공고 선택으로, 불통과 시 다시 재계획", kind="REPLAN")
+
+
 def verify_recommendations(state: ProposalState, config: RunnableConfig):
     """5단계 검증 에이전트: 상위 N건 재평가 → 4단계 순위와 맞춰 보는 자체 점검(judge)으로 통과/불통과 판정.
     불통과면 불통과 내용으로 비평 프롬프트를 만들어 verify_loop.pending에 넣는다 → Supervisor가 4단계로 되돌린다
@@ -185,12 +228,17 @@ def verify_recommendations(state: ProposalState, config: RunnableConfig):
             result, reason = llm.verify_ranking(with_note(company, state.get("prefs")), recs[:n], by_no, chunks)
             if result is not None:
                 result, dropped = confirm_issues(result, by_no, company, chunks)
+                kept = sum(len(i.get("issues", [])) for i in result["items"])
+                activity.note(activity.at(5, "출처 확인"),
+                              f"검증 issue 출처 확인 (공고 인용·필드가 원문에 있고, 충돌하는 업체 값이 프로필에 있는지)\n"
+                              f"issue {kept + dropped}개 중 {kept}개 인정 · {dropped}개 기각", kind="GUARD")
         except Exception as e:  # 서브에이전트 예외는 그래프를 멈추지 않는다
             result, reason = None, f"예외: {type(e).__name__}"
     branches, tot = state.get("rag_branches") or [], None
     if result is not None and len(branches) > 1:  # ToT: 4단계 순위안 중 하나를 고른다
         recs, verification, tot = pick_branch(branches, result, reason, n, dropped)
         verification = {**verification, "tot": tot}
+        _log_simulation(tot)
     else:
         recs, verification = apply_verification(recs, result, reason, n, dropped)
 
@@ -210,6 +258,7 @@ def verify_recommendations(state: ProposalState, config: RunnableConfig):
     elif fails and best["attempt"] != attempt:  # 재시도 소진 → 불통과가 가장 적었던 회차로
         recs, verification, restored = best["recommendations"], best["verification"], best["attempt"]
     history = [*loop["history"], {"attempt": attempt, "status": status, "fails": len(fails)}]
+    _log_reflection(status, attempt, fails, pending, restored)
     verification = {**verification, "judge": {
         "status": status, "attempt": attempt, "checked": checked, "fails": fails, "restored": restored,
         "next": "rag_recommend" if pending else "select_tender", "history": history}}

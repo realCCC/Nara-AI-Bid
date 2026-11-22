@@ -277,9 +277,10 @@ def rerank(result: dict, docs: dict[str, str], top: int = RERANK_TOP) -> dict:
     head = result["order"][:top]
     clauses = query_clauses(result["query"])
     try:
-        with activity.step("리랭크", f"리랭커 실행 중 · 후보 {len(head)}건") as done:
+        model = config.RERANK_MODEL.rsplit("/", 1)[-1]
+        with activity.step("리랭크", f"cross-encoder {model} · 후보 {len(head)}건 × 질의 {len(clauses)}절") as done:
             raw = _reranker().predict([(q, docs[i]) for i in head for q in clauses]).tolist()
-            done["message"] = f"후보 {len(head)}건 재정렬 완료"
+            done["message"] = "재정렬 완료"
     except Exception as e:
         log.warning("리랭크 생략: %s", e)
         return {**result, "rerank": "skipped", "rerank_reason": f"리랭커 실패: {e}"}

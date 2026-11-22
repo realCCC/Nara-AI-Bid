@@ -74,3 +74,17 @@ def test_extract_requirements_without_llm_returns_clauses(monkeypatch):
     monkeypatch.setattr(config, "llm_enabled", lambda: False)
     out = srv.extract_requirements("공고.pdf")
     assert out["source"] == "clauses" and out["items"] == [] and out["clauses"]
+
+
+def test_tool_calls_are_logged_to_file(tmp_path, monkeypatch):
+    from backend import mcp_server
+
+    monkeypatch.setattr(mcp_server, "MCP_LOG", tmp_path / "mcp.log")
+
+    @mcp_server.logged("demo", lambda x: f"x={x}", lambda r: f"결과 {r}", kind="GUARD")
+    def demo(x: int) -> int:
+        return x * 2
+
+    assert demo(3) == 6
+    line = (tmp_path / "mcp.log").read_text(encoding="utf-8")
+    assert "GUARD" in line and "Tool Call: demo(x=3) → 결과 6" in line

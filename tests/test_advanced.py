@@ -731,7 +731,7 @@ def _loop(monkeypatch, rank_orders, fit=None, tot=None):
 
     calls, fit = [], fit or {}
 
-    def fake_rag_rank(company, top, chunks, by_no, critique=None, perspective=""):
+    def fake_rag_rank(company, top, chunks, by_no, critique=None, perspective="", label=None):
         name = next(n for n, text in llm.TOT_PERSPECTIVES if text == perspective)
         if tot and critique is None:  # ToT 첫 순위: 관점별 순위안 (스레드에서 동시에 불린다)
             order, flags = tot[name]
