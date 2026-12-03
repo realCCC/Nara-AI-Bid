@@ -9,13 +9,33 @@ RULES = {
     "H1": "첨부 PDF 없음",
     "H3": "업종 대분류·세부분류 불일치",
     "H4": "참가 제한 공고인데 업체가 중소기업 아님",
-    "H5": "지역 제한 허용 지역 밖 (또는 매핑표에 없음)",
+    "H5": "지역 제한 허용 지역 밖 (또는 허용 지역 정보 없음)",
     "H6": "참여 가능 금액 범위 밖",
     "I1": "인터뷰 조건 밖 (사업규모·지역·일정·제외어)",
 }
 RULE_LABELS = {"H1": "H1 PDF 보유", "H3": "H3 업종", "H4": "H4 참가 제한", "H5": "H5 지역 제한", "H6": "H6 예산",
                "I1": "I1 인터뷰 조건"}
 SCORE_ITEMS = {"S1": "업종 일치", "S2": "역량 키워드", "S3": "예산 규모", "S4": "계약방식"}
+
+# API 참가가능지역명의 첫 단어(시·도) → 업체 소재지 표기. 전남광주통합특별시는 광주·전남 둘 다
+SIDO = {"서울특별시": ("서울",), "부산광역시": ("부산",), "대구광역시": ("대구",), "인천광역시": ("인천",),
+        "광주광역시": ("광주",), "대전광역시": ("대전",), "울산광역시": ("울산",), "세종특별자치시": ("세종",),
+        "경기도": ("경기",), "강원특별자치도": ("강원",), "강원도": ("강원",), "충청북도": ("충북",), "충청남도": ("충남",),
+        "전북특별자치도": ("전북",), "전라북도": ("전북",), "전라남도": ("전남",), "경상북도": ("경북",),
+        "경상남도": ("경남",), "제주특별자치도": ("제주",), "전남광주통합특별시": ("광주", "전남")}
+
+
+def allowed_regions(tender: dict, region_limits: dict[str, list[str]]) -> list[str] | None:
+    """지역 제한 공고의 허용 시·도 목록. 제한 없으면 None.
+    API 수집 공고는 참가가능지역(prtcptPsblRgnNms), 기존 500건은 수동 매핑표(region_limits)를 쓴다.
+    시·군·구 단위 제한도 시·도까지만 본다 (업체 소재지가 시·도 단위) → 체크리스트에서 담당자가 확인."""
+    names = tender.get("prtcptPsblRgnNms")
+    if names:
+        name_split = (n.split()[0] for n in names)
+        return sorted({s for n in name_split for s in SIDO.get(n, (n,))})
+    if tender.get("rgnLmtBidLocplcJdgmBssNm"):
+        return region_limits.get(tender["bidNtceNo"], [])
+    return None
 
 
 def hard_filter(tender: dict, company: dict, region_limits: dict[str, list[str]]) -> list[str]:
@@ -33,9 +53,9 @@ def hard_filter(tender: dict, company: dict, region_limits: dict[str, list[str]]
     if tender.get("bidPrtcptLmtYn") == "Y" and not company.get("중소기업여부"):
         failed.append("H4")
 
-    if tender.get("rgnLmtBidLocplcJdgmBssNm"):
-        if company.get("소재지") not in region_limits.get(tender["bidNtceNo"], []):
-            failed.append("H5")
+    allowed = allowed_regions(tender, region_limits)
+    if allowed is not None and company.get("소재지") not in allowed:
+        failed.append("H5")
 
     budget, rng = tender.get("budget"), company.get("참여가능금액", {})
     if budget is not None and not (rng.get("최소", 0) <= budget <= rng.get("최대", math.inf)):
@@ -158,7 +178,7 @@ def tender_info(tender: dict) -> dict:
     """추천 카드 상단에 보여 줄 공고 요약 (수요기관·마감·계약방식·업종·지역 제한)."""
     return {"agency": tender.get("dminsttNm") or tender.get("ntceInsttNm") or "",
             "deadline": tender.get("bidClseDt") or "", "contract": tender.get("cntrctCnclsMthdNm") or "",
-            "category": tender.get("pubPrcrmntClsfcNm") or "", "region_limit": tender.get("rgnLmtBidLocplcJdgmBssNm") or ""}
+            "category": tender.get("pubPrcrmntClsfcNm") or "", "region_limit": ", ".join(tender.get("prtcptPsblRgnNms") or []) or tender.get("rgnLmtBidLocplcJdgmBssNm") or ""}
 
 
 def recommend_by_rules(tenders: list[dict], company: dict, region_limits: dict, top_k: int | None = None,

@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
@@ -20,7 +21,7 @@ from pydantic import BaseModel
 from backend import config
 from backend.db import repository as repo
 from backend.graphs.proposal import build_graph
-from backend.tools import activity, checklist, proposal, proposal_chat
+from backend.tools import activity, checklist, corp_info, proposal, proposal_chat
 from backend.tools.interview import answer_lines, clean_master_key, master_prompt
 from backend.tools.pdf import fetch_tender_pdfs
 from backend.tools.loaders import tenders_by_no
@@ -38,6 +39,20 @@ SESSIONS: dict[str, str] = {}
 class LoginIn(BaseModel):
     company_id: str
     password: str
+
+
+class BiznoIn(BaseModel):
+    bizno: str
+
+
+class ProfileIn(BaseModel):
+    token: str
+    대분류: list[str]
+    역량키워드: list[str]
+    최소금액: int = 0
+    최대금액: int
+    중소기업여부: bool
+    선호계약방식: list[str] = []
 
 
 class InterviewIn(BaseModel):
@@ -180,7 +195,7 @@ def status():
     return {"llm": config.llm_enabled(), "companies": repo.count_companies(), "embedding": config.EMBEDDING_PROVIDER,
             "embedding_enabled": config.embedding_enabled(),
             "embedding_model": config.EMBEDDING_MODEL if config.embedding_enabled() else None,
-            "chat_model": os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT") if config.llm_enabled() else None,
+            "chat_model": config.chat_model_name() if config.llm_enabled() else None,
             "rerank_model": config.RERANK_MODEL if config.embedding_enabled() else None,
             "body_search": config.BODY_SEARCH}
 
@@ -194,6 +209,53 @@ def login(body: LoginIn):
     SESSIONS[token] = result["profile"]["업체ID"]
     activity.add(result["profile"]["업체ID"], "로그인", f"{result['profile']['회사명']} 로그인")
     return {"token": token, "profile": result["profile"], "code_names": _code_names()}
+
+
+@app.post("/api/login/bizno")
+def login_bizno(body: BiznoIn):
+    """사업자등록번호 → (처음이면) 나라장터 조달업체 정보로 프로필 생성·저장 → 세션.
+    API에 없는 항목(업종·역량키워드·참여가능금액 등)은 missing으로 돌려주고 화면 폼에서 받는다 (/api/profile)."""
+    bizno = corp_info.normalize_bizno(body.bizno)
+    if not bizno:
+        raise HTTPException(400, "사업자등록번호 10자리를 확인하세요.")
+    profile = repo.load_company_profile(bizno)
+    if profile is None:
+        try:
+            profile = corp_info.fetch_corp_profile(bizno)
+        except (RuntimeError, httpx.HTTPError):
+            raise HTTPException(502, "나라장터 업체 정보를 불러오지 못했습니다. 잠시 후 다시 시도하세요.")
+        if profile is None:
+            raise HTTPException(404, "나라장터에 입찰참가자격을 등록한 업체만 이용할 수 있습니다.")
+        repo.save_bizno_company(profile)
+        profile = repo.load_company_profile(bizno)
+    token = uuid.uuid4().hex
+    SESSIONS[token] = bizno
+    activity.add(bizno, "로그인", f"{profile['회사명']} 사업자등록번호로 시작")
+    return {"token": token, "profile": profile, "code_names": _code_names(),
+            "missing": corp_info.missing_fields(profile), "categories": _categories()}
+
+
+@app.post("/api/profile")
+def save_profile(body: ProfileIn):
+    """사업자등록번호 업체가 API에 없는 항목을 입력 → 프로필에 합쳐 저장."""
+    company = _company(body.token)
+    if not company.get("사업자등록번호"):
+        raise HTTPException(400, "데모 업체 프로필은 수정할 수 없습니다.")
+    keywords = [k.strip() for k in body.역량키워드 if k.strip()]
+    if not body.대분류 or not keywords or body.최대금액 <= 0 or body.최소금액 > body.최대금액:
+        raise HTTPException(400, "업종·역량 키워드·참여 가능 금액을 확인하세요.")
+    company |= {"업종": {**(company.get("업종") or {}), "대분류": body.대분류}, "역량키워드": keywords,
+                "참여가능금액": {"최소": body.최소금액, "최대": body.최대금액}, "중소기업여부": body.중소기업여부,
+                "선호계약방식": [m for m in body.선호계약방식 if m in corp_info.CONTRACT_METHODS]}
+    repo.save_bizno_company(company)
+    profile = repo.load_company_profile(company["업체ID"])
+    activity.add(company["업체ID"], "업체 정보", "업종·역량 키워드·참여 가능 금액 저장")
+    return {"profile": profile, "missing": corp_info.missing_fields(profile)}
+
+
+def _categories() -> list[str]:
+    """업종 입력 선택지: 수집 공고에 나온 공공조달 대분류명."""
+    return sorted({t["pubPrcrmntLrgClsfcNm"] for t in tenders_by_no().values() if t.get("pubPrcrmntLrgClsfcNm")})
 
 
 def _code_names() -> dict[str, str]:
@@ -220,6 +282,8 @@ def _owned(token: str, thread_id: str) -> dict:
 def recommend(token: str):
     """추천 시작 → 인터뷰(HITL ⓪)에서 멈추고 객관식 문항을 돌려준다."""
     company = _company(token)
+    if missing := corp_info.missing_fields(company):
+        raise HTTPException(409, f"업체 정보를 먼저 입력하세요: {', '.join(missing)}")
     thread_id = uuid.uuid4().hex
     with _logged(company, "맞춤 인터뷰", "문항 작성 시작") as done:
         graph.invoke({"company_profile": company}, _cfg(thread_id, company))

@@ -28,6 +28,10 @@ def field_items(tender: dict) -> list[dict]:
     if tender.get("rgnLmtBidLocplcJdgmBssNm"):
         add("참가자격", f"지역 제한 입찰({tender['rgnLmtBidLocplcJdgmBssNm']})입니다. 우리 소재지로 참여할 수 있는지 확인했습니다",
             "rgnLmtBidLocplcJdgmBssNm")
+    if tender.get("prtcptPsblRgnNms"):
+        add("참가자격", f"참가 가능 지역은 {', '.join(tender['prtcptPsblRgnNms'][:5])}"
+            f"{' 외' if len(tender['prtcptPsblRgnNms']) > 5 else ''}입니다. 시·군·구 단위까지 우리 소재지가 해당하는지 확인했습니다",
+            "prtcptPsblRgnNms")
     if tender.get("bidPrtcptLmtYn") == "Y":
         add("참가자격", "중소기업 참여 제한 공고입니다. 우리 업체가 해당하는지 확인했습니다", "bidPrtcptLmtYn")
     if tender.get("bidClseDt"):

@@ -14,6 +14,7 @@ dependencies = [
     "pymupdf>=1.24",
     "python-dotenv>=1.0",
     "kiwipiepy>=0.18",
+    "anthropic>=2.16.0",
 ]
 
 [project.optional-dependencies]

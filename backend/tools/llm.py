@@ -8,7 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-from backend.config import get_llm
+from backend.config import chat_model_name, get_llm
 from backend.tools import activity
 
 log = logging.getLogger(__name__)
@@ -376,7 +376,7 @@ def _invoke(schema, prompt: str, label: str | None = None):
 
 
 def _llm_start(task: str, schema: str | None = None, label: str | None = None) -> str:
-    model = os.getenv("AZURE_OPENAI_CHAT_DEPLOYMENT", "LLM")
+    model = chat_model_name()
     return f"{task}{f' [{label}]' if label else ''} ({model}{f', structured: {schema}' if schema else ''})"
 
 
@@ -411,7 +411,7 @@ def rag_rank(company: dict, candidates: list[dict], chunks_by_tender: dict[str, 
     """critique: 검증(5단계) 불통과 시 비평 프롬프트 (critique_prompt). 순위 프롬프트 뒤에 붙여 다시 순위를 매긴다.
     perspective: ToT 순위안의 관점 문구 (TOT_PERSPECTIVES)."""
     fields = ("bidNtceNm", "pubPrcrmntLrgClsfcNm", "pubPrcrmntClsfcNo", "pubPrcrmntClsfcNm", "asignBdgtAmt",
-              "cntrctCnclsMthdNm", "bidPrtcptLmtYn", "rgnLmtBidLocplcJdgmBssNm")
+              "cntrctCnclsMthdNm", "bidPrtcptLmtYn", "rgnLmtBidLocplcJdgmBssNm", "prtcptPsblRgnNms")
     blocks = []
     for c in candidates:
         t = tenders[c["bidNtceNo"]]
@@ -500,7 +500,7 @@ def check_verify(result, ids: list[str]) -> tuple[dict | None, str | None]:
     return out, None
 
 
-VERIFY_FIELDS = ("cntrctCnclsMthdNm", "budget", "rgnLmtBidLocplcJdgmBssNm", "bidPrtcptLmtYn", "pubPrcrmntClsfcNo",
+VERIFY_FIELDS = ("cntrctCnclsMthdNm", "budget", "rgnLmtBidLocplcJdgmBssNm", "prtcptPsblRgnNms", "bidPrtcptLmtYn", "pubPrcrmntClsfcNo",
                  "bidNtceDt", "bidClseDt", "dminsttNm")
 
 

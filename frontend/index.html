@@ -74,6 +74,12 @@
   }
   input:focus-visible, textarea:focus-visible { outline: 2px solid var(--ai); outline-offset: 1px; }
   .error { color: var(--danger); background: var(--danger-soft); padding: 9px 12px; border-radius: 10px; margin-top: 12px; display: none; font-size: 13px; }
+  .demo-login { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 14px; }
+  .demo-login summary { cursor: pointer; font-size: 14px; color: var(--sub); min-height: 32px; }
+  .setup-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 4px 20px; }
+  .setup-cats { max-height: 220px; overflow-y: auto; border: 1px solid var(--field-line); border-radius: 10px; padding: 6px 12px; }
+  .setup-cats label, .setup-inline label { display: flex; align-items: center; gap: 8px; margin: 0; padding: 6px 0; font-weight: 400; cursor: pointer; }
+  .setup-inline { display: flex; flex-wrap: wrap; gap: 4px 18px; }
   .sample-note { font-size: 13px; color: var(--warn-text); margin-top: 20px; background: var(--warn-soft); padding: 10px 12px; border-radius: 10px; }
 
   /* 워크스페이스: 좌측 업체정보 / 우측 콘텐츠 */
@@ -435,15 +441,22 @@
       <p class="foot">추천은 참고용입니다. 최종 입찰 결정은 담당자가 합니다.</p>
     </div>
     <div class="login-card">
-      <h2>업체 로그인</h2>
-      <p class="muted" style="margin:6px 0 8px; font-size:15px;">업체 ID와 비밀번호를 입력하면 업체 프로필과 맞춤 추천이 열립니다.</p>
-      <label for="companyId">업체 ID</label>
-      <input type="text" id="companyId" placeholder="예: C001" autocomplete="username">
-      <label for="password">비밀번호</label>
-      <input type="password" id="password" placeholder="비밀번호" autocomplete="current-password">
-      <div class="error" id="loginError"></div>
-      <div style="margin-top:20px;"><button class="btn primary block" id="loginBtn">로그인</button></div>
-      <p class="sample-note">PoC 데모용 간이 로그인입니다 (실제 인증 아님). 가상 업체 <b class="mono">C001~C010</b>, 비밀번호 <b class="mono">1</b></p>
+      <h2>사업자등록번호로 시작</h2>
+      <p class="muted" style="margin:6px 0 8px; font-size:15px;">나라장터에 등록된 업체 정보(회사명·소재지·보유 면허)를 불러와 맞춤 추천을 엽니다.</p>
+      <label for="bizno">사업자등록번호</label>
+      <input type="text" id="bizno" placeholder="예: 123-45-67890" inputmode="numeric" autocomplete="off" maxlength="12">
+      <div class="error" id="biznoError"></div>
+      <div style="margin-top:20px;"><button class="btn primary block" id="biznoBtn">업체 정보 불러오기</button></div>
+      <details class="demo-login">
+        <summary>데모 업체로 로그인</summary>
+        <label for="companyId">업체 ID</label>
+        <input type="text" id="companyId" placeholder="예: C001" autocomplete="username">
+        <label for="password">비밀번호</label>
+        <input type="password" id="password" placeholder="비밀번호" autocomplete="current-password">
+        <div class="error" id="loginError"></div>
+        <div style="margin-top:16px;"><button class="btn block" id="loginBtn">로그인</button></div>
+        <p class="sample-note">PoC 데모용 간이 로그인입니다 (실제 인증 아님). 가상 업체 <b class="mono">C001~C010</b>, 비밀번호 <b class="mono">1</b></p>
+      </details>
     </div>
   </div>
 </section>
@@ -500,6 +513,39 @@
 
   <main>
     <section id="step-recommend" class="step">
+      <div class="panel hidden" id="setupCard" style="padding:24px; margin-bottom:20px;">
+        <h2 style="margin:0; font-size:18px;">업체 정보 입력</h2>
+        <p class="muted" style="margin:6px 0 0; font-size:14px;">나라장터에서 회사명·소재지·보유 면허를 불러왔습니다. 추천에 필요한 나머지 정보를 한 번만 입력하면 저장됩니다.</p>
+        <div class="setup-grid">
+          <div>
+            <label>업종 (공공조달 대분류, 여러 개 선택)</label>
+            <div class="setup-cats" id="setupCats"></div>
+          </div>
+          <div>
+            <label for="setupKeywords">역량 키워드 (쉼표로 구분)</label>
+            <input type="text" id="setupKeywords" placeholder="예: 행사, 축제, 전시, 홍보영상">
+            <label>참여 가능 금액 (만 원)</label>
+            <div class="row" style="gap:8px; flex-wrap:nowrap;">
+              <input type="text" id="setupMin" inputmode="numeric" placeholder="최소 예: 3000" aria-label="최소 금액(만 원)">
+              <span>~</span>
+              <input type="text" id="setupMax" inputmode="numeric" placeholder="최대 예: 50000" aria-label="최대 금액(만 원)">
+            </div>
+            <label>중소기업 여부</label>
+            <div class="setup-inline">
+              <label><input type="radio" name="setupSme" value="1" checked> 중소기업</label>
+              <label><input type="radio" name="setupSme" value="0"> 중소기업 아님</label>
+            </div>
+            <label>선호 계약방식 (선택)</label>
+            <div class="setup-inline" id="setupContract">
+              <label><input type="checkbox" value="일반경쟁"> 일반경쟁</label>
+              <label><input type="checkbox" value="제한경쟁"> 제한경쟁</label>
+              <label><input type="checkbox" value="수의계약"> 수의계약</label>
+            </div>
+          </div>
+        </div>
+        <div class="error" id="setupError"></div>
+        <div class="row" style="justify-content:flex-end; margin-top:16px;"><button class="btn primary" id="setupSaveBtn">저장하고 추천 준비</button></div>
+      </div>
       <div class="panel" style="padding:24px;">
         <div class="row" style="justify-content:space-between; align-items:flex-start; gap:16px;">
           <div style="flex:1 1 420px; min-width:0;">
@@ -711,7 +757,62 @@ async function doLogin() {
     session = { token: r.token, profile: r.profile, codeNames: r.code_names || {} };
   } catch (e) { return fail(e.message); }
   err.style.display = "none";
+  enterWorkspace([], []);
+}
+
+// 사업자등록번호 → 나라장터 업체 정보로 시작. 비어 있는 항목이 있으면 입력 폼을 먼저 보여 준다
+async function doBiznoLogin() {
+  const v = $("bizno").value.trim(), err = $("biznoError"), btn = $("biznoBtn");
+  const fail = msg => { err.textContent = msg; err.style.display = "block"; };
+  if (v.replace(/\D/g, "").length !== 10) return fail("사업자등록번호 10자리를 입력하세요.");
+  btn.disabled = true; btn.textContent = "불러오는 중…";
+  try {
+    const r = await api("/api/login/bizno", { method: "POST", body: JSON.stringify({ bizno: v }) });
+    session = { token: r.token, profile: r.profile, codeNames: r.code_names || {} };
+    err.style.display = "none";
+    enterWorkspace(r.missing || [], r.categories || []);
+  } catch (e) { fail(e.message); }
+  finally { btn.disabled = false; btn.textContent = "업체 정보 불러오기"; }
+}
+$("biznoBtn").onclick = doBiznoLogin;
+$("bizno").onkeydown = e => { if (e.key === "Enter") doBiznoLogin(); };
+
+function showSetup(missing, categories) {
+  const need = missing.length > 0;
+  $("setupCard").classList.toggle("hidden", !need);
+  $("runBtn").disabled = need;
+  if (!need) return;
+  const c = session.profile, picked = new Set((c.업종 || {}).대분류 || []);
+  $("setupCats").innerHTML = categories.map(n =>
+    `<label><input type="checkbox" value="${esc(n)}" ${picked.has(n) ? "checked" : ""}> ${esc(n)}</label>`).join("");
+  $("setupKeywords").value = (c.역량키워드 || []).join(", ");
+  $("setupError").style.display = "none";
+}
+$("setupSaveBtn").onclick = async () => {
+  const err = $("setupError"), fail = msg => { err.textContent = msg; err.style.display = "block"; };
+  const checked = sel => [...document.querySelectorAll(`${sel} input:checked`)].map(i => i.value);
+  const num = id => Number($(id).value.replace(/[^\d]/g, "")) * 10000;
+  const body = {
+    token: session.token, 대분류: checked("#setupCats"),
+    역량키워드: $("setupKeywords").value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+    최소금액: num("setupMin"), 최대금액: num("setupMax"),
+    중소기업여부: document.querySelector("input[name=setupSme]:checked").value === "1",
+    선호계약방식: checked("#setupContract"),
+  };
+  if (!body.대분류.length) return fail("업종을 하나 이상 고르세요.");
+  if (!body.역량키워드.length) return fail("역량 키워드를 입력하세요.");
+  if (!body.최대금액 || body.최소금액 > body.최대금액) return fail("참여 가능 금액(최소 ≤ 최대)을 확인하세요.");
+  try {
+    const r = await api("/api/profile", { method: "POST", body: JSON.stringify(body) });
+    session.profile = r.profile;
+    fillProfile();
+    showSetup(r.missing || [], []);
+  } catch (e) { fail(e.message); }
+};
+
+function enterWorkspace(missing, categories) {
   fillProfile();
+  showSetup(missing, categories);
   $("loginView").classList.add("hidden");
   $("workspace").classList.remove("hidden");
   $("logoutBtn").classList.remove("hidden");
@@ -753,6 +854,8 @@ $("logoutBtn").onclick = () => {
   $("tabs").classList.add("hidden");
   $("headerCompany").textContent = "";
   $("password").value = "";
+  $("bizno").value = "";
+  $("setupCard").classList.add("hidden");
   document.querySelectorAll("#tabs button").forEach((b, i) => { b.disabled = i !== 0 && i !== 3; });
 };
 
@@ -776,6 +879,7 @@ function fillProfile() {
     `<span class="term" title="${esc(CONTRACT_TERMS[m] || "")}">${esc(m)}</span>`).join(", ");
   const biz = c.업종 || {}, names = session.codeNames || {};
   $("pBiz").innerHTML = (biz.대분류 || []).map(v => `<div>${esc(v)}</div>`).join("")
+    + ((c.보유면허 || []).length ? `<div class="hint" style="margin-top:6px;">보유 면허(나라장터): ${esc(c.보유면허.map(x => x.split("/")[0]).join(", "))}</div>` : "")
     + ((biz.세부분류번호 || []).length ? `<ul class="code-list">${biz.세부분류번호.map(n =>
       `<li><span>${esc(names[n] || "이름 확인 필요")}</span><span class="mono" title="조달 세부분류번호">${esc(n)}</span></li>`).join("")}</ul>` : "");
   $("pKeywords").innerHTML = (c.역량키워드 || []).map(k => `<span class="kw">${esc(k)}</span>`).join("");

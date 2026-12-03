@@ -1,6 +1,7 @@
 """공고·업체·지역 매핑 로드와 정규화."""
 import csv
 import json
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 
@@ -30,11 +31,29 @@ def normalize_tender(raw: dict) -> dict:
     return t
 
 
+def _read_items(path: Path) -> list[dict]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return data["response"]["body"]["items"] if isinstance(data, dict) else data
+
+
 def load_tenders(path: Path | str | None = None, latest_only: bool = True) -> list[dict]:
-    """latest_only: 같은 공고번호의 차수(변경·취소공고)가 여러 건이면 마지막 차수만 남기고, 취소공고는 뺀다."""
+    """latest_only: 같은 공고번호의 차수(변경·취소공고)가 여러 건이면 마지막 차수만 남기고, 취소공고는 뺀다.
+
+    path가 폴더(scripts/collect_tenders.py 수집 결과)면 안의 *.json을 모두 합치고, 마감 전 공고만 남긴다.
+    """
     path = Path(path or config.TENDERS_FILE)
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
-    items = data["response"]["body"]["items"] if isinstance(data, dict) else data
+    if path.is_dir():
+        # 최신 차수를 먼저 고른 뒤 마감 여부를 본다 (정정으로 마감이 당겨진 공고의 옛 차수가 남지 않게)
+        latest_raw: dict[str, dict] = {}
+        for f in sorted(path.glob("*.json")):
+            for t in _read_items(f):
+                cur = latest_raw.get(t["bidNtceNo"])
+                if cur is None or t.get("bidNtceOrd", "") > cur.get("bidNtceOrd", ""):
+                    latest_raw[t["bidNtceNo"]] = t
+        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        items = [t for t in latest_raw.values() if (t.get("bidClseDt") or "") >= now]  # 마감일 없는 공고도 제외
+    else:
+        items = _read_items(path)
     tenders = [normalize_tender(t) for t in items]
     if not latest_only:
         return tenders
@@ -48,7 +67,8 @@ def load_tenders(path: Path | str | None = None, latest_only: bool = True) -> li
 
 @lru_cache
 def tenders_by_no(path: str | None = None) -> dict[str, dict]:
-    return {t["bidNtceNo"]: t for t in load_tenders(path)}
+    """앱(추천 그래프·서버·MCP)이 쓰는 공고. 기본은 TENDERS_SOURCE (평가 스크립트는 load_tenders → TENDERS_FILE)."""
+    return {t["bidNtceNo"]: t for t in load_tenders(path or config.TENDERS_SOURCE)}
 
 
 def load_region_limits(path: Path | str | None = None) -> dict[str, list[str]]:

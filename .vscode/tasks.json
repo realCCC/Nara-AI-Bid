@@ -1,0 +1,19 @@
+{
+  // 시연 영상용: Ctrl+Shift+P → "Tasks: Run Task" → "시연: 에이전트 로그"
+  // VS Code 터미널 패널에 서버가 뜨고, 에이전트 추론 로그(PLAN·SIMULATE·REFLECT 등)가 실시간으로 찍힌다.
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "시연: 에이전트 로그",
+      "type": "shell",
+      "command": "uv run uvicorn backend.server:app --port 8000 --no-access-log",
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": { "HF_HUB_DISABLE_PROGRESS_BARS": "1", "PYTHONIOENCODING": "utf-8" }
+      },
+      "isBackground": true,
+      "problemMatcher": [],
+      "presentation": { "panel": "dedicated", "reveal": "always", "focus": true, "clear": true }
+    }
+  ]
+}

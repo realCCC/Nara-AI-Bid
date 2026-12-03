@@ -59,6 +59,20 @@ def upsert_company(seed: dict, db_path=None) -> None:
         )
 
 
+def save_bizno_company(profile: dict, db_path=None) -> None:
+    """사업자등록번호로 만든 업체 (업체ID = 사업자등록번호, 비밀번호 없음). API 조회값·담당자 입력을 합친 프로필 upsert."""
+    rest = {k: v for k, v in profile.items() if k not in COLUMN_FIELDS}
+    with closing(connect(db_path)) as conn, conn:
+        conn.execute(
+            """INSERT INTO companies (company_id, name, is_sme, region, password_hash, profile_json, updated_at)
+               VALUES (?, ?, ?, ?, '', ?, ?)
+               ON CONFLICT(company_id) DO UPDATE SET name=excluded.name, is_sme=excluded.is_sme, region=excluded.region,
+                 profile_json=excluded.profile_json, updated_at=excluded.updated_at""",
+            (profile["업체ID"], profile["회사명"], int(bool(profile.get("중소기업여부"))), profile.get("소재지", ""),
+             json.dumps(rest, ensure_ascii=False), _now()),
+        )
+
+
 def count_companies(db_path=None) -> int:
     with closing(connect(db_path)) as conn:
         return conn.execute("SELECT COUNT(*) FROM companies").fetchone()[0]
@@ -84,6 +98,8 @@ def login(company_id: str, password: str, db_path=None) -> dict:
         row = conn.execute("SELECT * FROM companies WHERE company_id = ?", (company_id,)).fetchone()
     if not row:
         return {"ok": False, "error": "존재하지 않는 업체 ID입니다."}
+    if not row["password_hash"]:  # 사업자등록번호로 등록한 업체는 비밀번호가 없다
+        return {"ok": False, "error": "사업자등록번호로 시작한 업체입니다. 사업자등록번호를 입력하세요."}
     if not verify_password(password, row["password_hash"]):
         return {"ok": False, "error": "비밀번호가 일치하지 않습니다."}
     return {"ok": True, "profile": _row_to_profile(row)}
